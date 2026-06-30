@@ -16,7 +16,9 @@ LLM inference in C/C++
 This branch forks llama.cpp and adds the phrase banning/"anti-slop" feature from [KoboldCPP](https://github.com/LostRuins/kobolcpp) as a new "sampler". Works in either Chat Completion or Text Completion mode.
 ### Usage
 CLI flag --anti-slop-file takes a path as argument.
+
 Anti-slop file: List of words and/or phrases to ban, in "double quotes" separated by newlines. No theoretical maximum amount, although the more you ban, it's likely to slow down token generation.
+
 ## Warnings/Caveats
 - **This is 110% vibe-coded by Qwen. No human input touched this code.** It's likely riddled with bugs and edge cases.
 - I'm not a developer. It *works on my machineTM* but YMMV.
