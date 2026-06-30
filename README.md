@@ -12,35 +12,21 @@
 
 LLM inference in C/C++
 
-## Recent API changes
-
-- [Changelog for `libllama` API](https://github.com/ggml-org/llama.cpp/issues/9289)
-- [Changelog for `llama-server` REST API](https://github.com/ggml-org/llama.cpp/issues/9291)
-
-## Hot topics
-
-- **Hugging Face cache migration: models downloaded with `-hf` are now stored in the standard Hugging Face cache directory, enabling sharing with other HF tools.**
-- **[guide : using the new WebUI of llama.cpp](https://github.com/ggml-org/llama.cpp/discussions/16938)**
-- [guide : running gpt-oss with llama.cpp](https://github.com/ggml-org/llama.cpp/discussions/15396)
-- [[FEEDBACK] Better packaging for llama.cpp to support downstream consumers 🤗](https://github.com/ggml-org/llama.cpp/discussions/15313)
-- Support for the `gpt-oss` model with native MXFP4 format has been added | [PR](https://github.com/ggml-org/llama.cpp/pull/15091) | [Collaboration with NVIDIA](https://blogs.nvidia.com/blog/rtx-ai-garage-openai-oss) | [Comment](https://github.com/ggml-org/llama.cpp/discussions/15095)
-- Multimodal support arrived in `llama-server`: [#12898](https://github.com/ggml-org/llama.cpp/pull/12898) | [documentation](./docs/multimodal.md)
-- VS Code extension for FIM completions: https://github.com/ggml-org/llama.vscode
-- Vim/Neovim plugin for FIM completions: https://github.com/ggml-org/llama.vim
-- Hugging Face Inference Endpoints now support GGUF out of the box! https://github.com/ggml-org/llama.cpp/discussions/9669
-- Hugging Face GGUF editor: [discussion](https://github.com/ggml-org/llama.cpp/discussions/9268) | [tool](https://huggingface.co/spaces/CISCai/gguf-editor)
-- WebGPU support is now available in the browser, see a blog/demo introducing it [here](https://reeselevine.github.io/llamas-on-the-web/).
-
-----
+## Anti-slop
+This branch forks llama.cpp and adds the phrase banning/"anti-slop" feature from [KoboldCPP](https://github.com/LostRuins/kobolcpp) as a new "sampler". Works in either Chat Completion or Text Completion mode.
+### Usage
+CLI flag --anti-slop-file takes a path as argument.
+Anti-slop file: List of words and/or phrases to ban, in "double quotes" separated by newlines. No theoretical maximum amount, although the more you ban, it's likely to slow down token generation.
+## Warnings/Caveats
+- **This is 110% vibe-coded by Qwen. No human input touched this code.** It's likely riddled with bugs and edge cases.
+- I'm not a developer. It *works on my machineTM* but YMMV.
+- Bug reports will be fed to Qwen, maybe they'll get fixed? 
 
 ## Quick start
+- Clone this repo: `git clone https://github.com/preborked/llama.cpp.git`
+- Checkout the anti-slop branch: `git fetch --all && git checkout anti-slop`
+- Compile using the [build guide](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md)
 
-Getting started with llama.cpp is straightforward. Here are several ways to install it on your machine:
-
-- Install `llama.cpp` using [brew, nix, winget, or conda-forge](docs/install.md)
-- Run with Docker - see our [Docker documentation](docs/docker.md)
-- Download pre-built binaries from the [releases page](https://github.com/ggml-org/llama.cpp/releases)
-- Build from source by cloning this repository - check out [our build guide](docs/build.md)
 
 Once installed, you'll need a model to work with. Head to the [Obtaining and quantizing models](#obtaining-and-quantizing-models) section to learn more.
 
