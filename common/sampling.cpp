@@ -314,6 +314,10 @@ struct common_sampler * common_sampler_init(const struct llama_model * model, st
         samplers.push_back(llama_sampler_init_logit_bias(llama_vocab_n_tokens(vocab), params.logit_bias.size(), params.logit_bias.data()));
     }
 
+    if (!params.banned_strings.empty()) {
+        samplers.push_back(llama_sampler_init_banned_strings(vocab, params.banned_strings));
+    }
+
     if (params.mirostat == 0) {
 
         bool use_adaptive_p = false; // see below

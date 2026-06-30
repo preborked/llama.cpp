@@ -1584,6 +1584,15 @@ extern "C" {
 
 #ifdef __cplusplus
 }
-#endif
+
+#include <vector>
+#include <string>
+
+// C++ API
+LLAMA_API struct llama_sampler * llama_sampler_init_banned_strings(
+        const struct llama_vocab * vocab,
+        const std::vector<std::string> & banned_strings);
+
+#endif // __cplusplus
 
 #endif // LLAMA_H

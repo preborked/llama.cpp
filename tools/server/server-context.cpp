@@ -25,6 +25,7 @@
 #include <filesystem>
 #include <utility>
 #include <fstream>
+#include <sstream>
 
 // fix problem with std::min and std::max
 #if defined(_WIN32)
@@ -297,6 +298,10 @@ struct server_slot {
     int32_t n_draft_verif_steps = 0; // Total draft token verification steps by the target model
     std::vector<int32_t> n_accepted_per_pos; // Accepted tokens per draft position
 
+    // Anti-slop state
+    std::deque<std::string> antislop_delayed_tokens;
+    int32_t antislop_delay_limit = 0;
+
     void reset() {
         SLT_DBG(*this, "%s", "\n");
 
@@ -335,6 +340,9 @@ struct server_slot {
 
         // clear multimodal state
         mbatch.reset();
+
+        // clear anti-slop state
+        antislop_delayed_tokens.clear();
     }
 
     void init_sampler() const {
@@ -937,6 +945,9 @@ private:
 
     int64_t t_last_load_progress_ms = 0;
 
+    // Anti-slop state
+    std::vector<std::string> antislop_banned_phrases;
+
     void destroy() {
         spec.reset();
         ctx_dft.reset();
@@ -949,6 +960,76 @@ private:
 
         mtmd_free(mctx);
         mctx = nullptr;
+    }
+
+    // anti-slop: check delayed buffer for banned phrases, return number of tokens to rollback on match (-1 if no match)
+    int check_antislop(server_slot & slot) {
+        if (antislop_banned_phrases.empty()) {
+            return -1;
+        }
+
+        // build the full delayed text
+        std::string delayed_text;
+        for (const auto & s : slot.antislop_delayed_tokens) {
+            delayed_text += s;
+        }
+
+        // search for any banned phrase
+        for (const auto & phrase : antislop_banned_phrases) {
+            if (delayed_text.find(phrase) != std::string::npos) {
+                SLT_WRN(slot, "anti-slop: banned phrase detected '%s', rolling back %zu tokens\n",
+                        phrase.c_str(), slot.antislop_delayed_tokens.size());
+
+                return (int) slot.antislop_delayed_tokens.size();
+            }
+        }
+
+        return -1;
+    }
+
+    // anti-slop: rollback KV cache, prompt, sampler, and delayed buffer by n_tokens
+    void rollback_banned_phrase(server_slot & slot, int n_tokens) {
+        if (n_tokens <= 0) {
+            return;
+        }
+
+        const llama_pos pos_next = slot.prompt.tokens.pos_next();
+        GGML_ASSERT(pos_next >= n_tokens);
+        const llama_pos rollback_pos = pos_next - n_tokens;
+
+        SLT_WRN(slot, "anti-slop: rolling back from pos %d to %d\n", (int) pos_next, (int) rollback_pos);
+
+        // remove KV cache entries
+        common_context_seq_rm(ctx_tgt, slot.id, rollback_pos, -1);
+        if (slot.ctx_dft) {
+            common_context_seq_rm(slot.ctx_dft, slot.id, rollback_pos, -1);
+        }
+
+        // truncate prompt tokens
+        const size_t n_prompt_tokens = slot.prompt.tokens.size();
+        GGML_ASSERT(n_prompt_tokens >= (size_t) n_tokens);
+        slot.prompt.tokens.keep_first(n_prompt_tokens - n_tokens);
+
+        // reset sampler state
+        slot.smpl = common_sampler_ptr(common_sampler_clone(slot.smpl.get()));
+        common_sampler_reset(slot.smpl.get());
+
+        // re-feed prompt tokens into sampler
+        for (size_t i = 0; i < slot.prompt.tokens.size(); i++) {
+            const llama_token id = slot.prompt.tokens[i];
+            if (id != LLAMA_TOKEN_NULL) {
+                common_sampler_accept(slot.smpl.get(), id, false);
+            }
+        }
+
+        // clear delayed buffer
+        slot.antislop_delayed_tokens.clear();
+
+        // decrement n_decoded
+        slot.n_decoded -= n_tokens;
+        if (slot.n_decoded < 0) {
+            slot.n_decoded = 0;
+        }
     }
 
     void handle_sleeping_state(bool new_state) {
@@ -1371,6 +1452,60 @@ private:
             };
 
             slot.reset();
+        }
+
+        // load banned strings for anti-slop
+        antislop_banned_phrases.clear();
+        if (!params_base.banned_strings_file.empty()) {
+            std::ifstream file(params_base.banned_strings_file);
+            if (!file.is_open()) {
+                SRV_ERR("failed to open banned strings file '%s'\n", params_base.banned_strings_file.c_str());
+            } else {
+                std::string line;
+                int n_loaded = 0;
+                while (std::getline(file, line)) {
+                    // trim whitespace
+                    size_t start = line.find_first_not_of(" \t\r\n");
+                    size_t end = line.find_last_not_of(" \t\r\n");
+                    if (start == std::string::npos) {
+                        continue;
+                    }
+                    line = line.substr(start, end - start + 1);
+                    // skip comments
+                    if (line.empty() || line[0] == '#') {
+                        continue;
+                    }
+                    // remove surrounding quotes
+                    if (line.size() >= 2 && line.front() == '"' && line.back() == '"') {
+                        line = line.substr(1, line.size() - 2);
+                    }
+                    if (line.empty()) {
+                        continue;
+                    }
+                    // lowercase
+                    std::string lower_line;
+                    lower_line.reserve(line.size());
+                    for (char c : line) {
+                        lower_line += (char) tolower((unsigned char) c);
+                    }
+                    antislop_banned_phrases.push_back(std::move(lower_line));
+                    n_loaded++;
+                }
+                SRV_INF("anti-slop: loaded %d banned phrases from '%s'\n", n_loaded, params_base.banned_strings_file.c_str());
+                // set delay limit for each slot based on max phrase length in tokens (approximate)
+                int max_phrase_len = 0;
+                for (const auto & phrase : antislop_banned_phrases) {
+                    // rough estimate: count words as a proxy for token count, add buffer
+                    int words = 1;
+                    for (char c : phrase) {
+                        if (c == ' ') words++;
+                    }
+                    if (words > max_phrase_len) max_phrase_len = words;
+                }
+                for (auto & slot : slots) {
+                    slot.antislop_delay_limit = max_phrase_len + 2;
+                }
+            }
         }
 
         {
@@ -3802,6 +3937,20 @@ private:
                 return;
             }
 
+            // anti-slop: check for banned phrases in delayed buffer
+            if (!antislop_banned_phrases.empty()) {
+                slot.antislop_delayed_tokens.push_back(result.text_to_send);
+                while ((int) slot.antislop_delayed_tokens.size() > slot.antislop_delay_limit) {
+                    slot.antislop_delayed_tokens.pop_front();
+                }
+                const int nrollback = check_antislop(slot);
+                if (nrollback > 0) {
+                    rollback_banned_phrase(slot, nrollback);
+                    slot.i_batch = -1;
+                    return;
+                }
+            }
+
             slot.print_timings_tg();
         });
 
@@ -3922,6 +4071,19 @@ private:
                     slot.release();
 
                     return;
+                }
+
+                // anti-slop: check for banned phrases in delayed buffer
+                if (!antislop_banned_phrases.empty()) {
+                    slot.antislop_delayed_tokens.push_back(result.text_to_send);
+                    while ((int) slot.antislop_delayed_tokens.size() > slot.antislop_delay_limit) {
+                        slot.antislop_delayed_tokens.pop_front();
+                    }
+                    const int nrollback = check_antislop(slot);
+                    if (nrollback > 0) {
+                        rollback_banned_phrase(slot, nrollback);
+                        return;
+                    }
                 }
             }
 

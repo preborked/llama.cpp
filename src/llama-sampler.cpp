@@ -18,6 +18,7 @@
 #include <numeric>
 #include <random>
 #include <unordered_map>
+#include <unordered_set>
 #include <stdexcept>
 
 // the ring buffer works similarly to std::deque, but with a fixed capacity
@@ -3818,6 +3819,158 @@ struct llama_sampler * llama_sampler_init_infill(const struct llama_vocab * voca
             /* .buf1  = */ std::vector<char>(512),
         }
     );
+}
+
+// banned strings
+
+struct llama_sampler_banned_strings {
+    std::unordered_set<llama_token> banned_token_ids;
+    std::vector<std::vector<llama_token>> banned_phrases;
+    ring_buffer<llama_token> prev;
+    int32_t max_phrase_len;
+};
+
+static const char * llama_sampler_banned_strings_name(const struct llama_sampler * /*smpl*/) {
+    return "banned_strings";
+}
+
+static void llama_sampler_banned_strings_accept(struct llama_sampler * smpl, llama_token token) {
+    auto * ctx = (llama_sampler_banned_strings *) smpl->ctx;
+    ctx->prev.push_back(token);
+}
+
+static void llama_sampler_banned_strings_apply(struct llama_sampler * smpl, llama_token_data_array * cur_p) {
+    auto * ctx = (llama_sampler_banned_strings *) smpl->ctx;
+
+    bool modified = false;
+
+    for (size_t i = 0; i < cur_p->size; ++i) {
+        llama_token id = cur_p->data[i].id;
+
+        if (ctx->banned_token_ids.count(id)) {
+            cur_p->data[i].logit = -INFINITY;
+            modified = true;
+            continue;
+        }
+
+        for (const auto & phrase : ctx->banned_phrases) {
+            if (phrase.empty()) continue;
+
+            if ((int)phrase.size() == 1) {
+                if (id == phrase[0]) {
+                    cur_p->data[i].logit = -INFINITY;
+                    modified = true;
+                    break;
+                }
+                continue;
+            }
+
+            size_t prev_size = ctx->prev.size();
+            if (prev_size < (size_t)(phrase.size() - 1)) continue;
+
+            size_t start = prev_size - (phrase.size() - 1);
+            bool match = true;
+            for (size_t j = 0; j < phrase.size() - 1; ++j) {
+                if (ctx->prev.data[(ctx->prev.first + start + j) % ctx->prev.capacity] != phrase[j]) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match && id == phrase[phrase.size() - 1]) {
+                cur_p->data[i].logit = -INFINITY;
+                modified = true;
+                break;
+            }
+        }
+    }
+
+    if (modified) {
+        cur_p->sorted = false;
+    }
+}
+
+static void llama_sampler_banned_strings_reset(struct llama_sampler * smpl) {
+    auto * ctx = (llama_sampler_banned_strings *) smpl->ctx;
+    ctx->prev.clear();
+}
+
+static struct llama_sampler * llama_sampler_banned_strings_clone(const struct llama_sampler * smpl) {
+    const auto * ctx = (const llama_sampler_banned_strings *) smpl->ctx;
+    auto * result = llama_sampler_init_banned_strings(nullptr, std::vector<std::string>());
+
+    auto * result_ctx = (llama_sampler_banned_strings *) result->ctx;
+    result_ctx->banned_token_ids = ctx->banned_token_ids;
+    result_ctx->banned_phrases = ctx->banned_phrases;
+    result_ctx->prev = ctx->prev;
+    result_ctx->max_phrase_len = ctx->max_phrase_len;
+
+    return result;
+}
+
+static void llama_sampler_banned_strings_free(struct llama_sampler * smpl) {
+    delete (llama_sampler_banned_strings *) smpl->ctx;
+}
+
+static struct llama_sampler_i llama_sampler_banned_strings_i = {
+    /* .name              = */ llama_sampler_banned_strings_name,
+    /* .accept            = */ llama_sampler_banned_strings_accept,
+    /* .apply             = */ llama_sampler_banned_strings_apply,
+    /* .reset             = */ llama_sampler_banned_strings_reset,
+    /* .clone             = */ llama_sampler_banned_strings_clone,
+    /* .free              = */ llama_sampler_banned_strings_free,
+    /* .backend_init      = */ nullptr,
+    /* .backend_accept    = */ nullptr,
+    /* .backend_apply     = */ nullptr,
+    /* .backend_set_input = */ nullptr,
+};
+
+struct llama_sampler * llama_sampler_init_banned_strings(
+        const struct llama_vocab * vocab,
+        const std::vector<std::string> & banned_strings) {
+
+    auto * ctx = new llama_sampler_banned_strings {
+        /* .banned_token_ids = */ {},
+        /* .banned_phrases   = */ {},
+        /* .prev             = */ ring_buffer<llama_token>(1),
+        /* .max_phrase_len   = */ 0,
+    };
+
+    if (vocab == nullptr || banned_strings.empty()) {
+        return llama_sampler_init(&llama_sampler_banned_strings_i, ctx);
+    }
+
+    int32_t max_len = 0;
+
+    for (const auto & s : banned_strings) {
+        if (s.empty()) continue;
+
+        std::vector<llama_token> tokens = vocab->tokenize(s, false, false);
+
+        bool has_special = false;
+        for (auto t : tokens) {
+            if (vocab->token_get_attr(t) & (LLAMA_TOKEN_ATTR_CONTROL | LLAMA_TOKEN_ATTR_UNKNOWN)) {
+                has_special = true;
+                break;
+            }
+        }
+        if (has_special) continue;
+
+        if (tokens.size() == 1) {
+            ctx->banned_token_ids.insert(tokens[0]);
+        } else if (tokens.size() > 1) {
+            ctx->banned_phrases.push_back(tokens);
+            if ((int32_t)tokens.size() > max_len) {
+                max_len = (int32_t)tokens.size();
+            }
+        }
+    }
+
+    if (max_len > 0) {
+        ctx->prev = ring_buffer<llama_token>(max_len);
+    }
+    ctx->max_phrase_len = max_len;
+
+    return llama_sampler_init(&llama_sampler_banned_strings_i, ctx);
 }
 
 // utils

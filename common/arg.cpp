@@ -2045,6 +2045,13 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_sampling().set_env("LLAMA_ARG_BACKEND_SAMPLING"));
     add_opt(common_arg(
+        {"--anti-slop-file"}, "FNAME",
+        "path to file with banned strings for anti-slop (one quoted string per line)",
+        [](common_params & params, const std::string & value) {
+            params.banned_strings_file = value;
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_ANTI_SLOP_FILE"));
+    add_opt(common_arg(
         {"--pooling"}, "{none,mean,cls,last,rank}",
         "pooling type for embeddings, use model default if unspecified",
         [](common_params & params, const std::string & value) {
